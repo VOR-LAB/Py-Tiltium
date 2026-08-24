@@ -1,6 +1,5 @@
-import argparse
-import logging
 import sys
+from typing import ClassVar, NamedTuple
 
 from PySide6.QtWidgets import (
     QApplication,
@@ -20,172 +19,155 @@ from PySide6.QtWidgets import (
 from core.protocol import MAX_DIST, MAX_RATE
 from core.states import ConnectionState as CState
 
-parser = argparse.ArgumentParser()
-parser.add_argument("-v", "--verbose", action="count", default=0)
-args = parser.parse_args()
 
-levels = [logging.WARNING, logging.INFO, logging.DEBUG]
-level = levels[min(args.verbose, len(levels) - 1)]
-
-logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+class ConnStateDisplay(NamedTuple):
+    button_text: str
+    button_enabled: bool
+    status_text: str
 
 
 class MainWindow(QMainWindow):
+    _CONN_STATE_DISPLAY: ClassVar[dict] = {
+        CState.DISCONNECTED: ConnStateDisplay("Connect", True,
+                                              "Disconnected."),
+        CState.CONNECTING: ConnStateDisplay("Connect", False, "Connecting..."),
+        CState.FAILED: ConnStateDisplay("Connect", True, "Connection Failed, " + 
+                                        "check physical connection."),
+        CState.CONNECTED: ConnStateDisplay("Disconnect", True, "Connected!"),
+        CState.STOPPING: ConnStateDisplay("Disconnect", False,
+                                          "Disconnecting..."),
+    }
+    _UNKNOWN_CONN_STATE_DISPLAY = ConnStateDisplay("Unknown State", False, "Unknown State")
+
     def __init__(self, controller):
         super().__init__()
         self.controller = controller
-        self.controller.conn_state_changed.connect(self.conn_state_changed)
 
-        self._connection_status = QLabel('Device not connected.')
+        self._connection_status_label = QLabel("Device not connected.")
+        self._connection_button = QPushButton("Connect")
 
-        self._log_box = QPlainTextEdit();
-        self._log_box.setEnabled(False);
+        self._log_view = QPlainTextEdit()
+        self._log_view.setReadOnly(True)
 
-        self.controller.log_updated.connect(self._log_box.setPlainText)
-        
-        self._command_queue_box = QPlainTextEdit();
-        self._command_queue_box.setEnabled(False);
+        self._distance_spinbox = QDoubleSpinBox()
+        self._distance_spinbox.setDecimals(1)
+        self._distance_spinbox.setRange(0.0, MAX_DIST)
+        self._distance_spinbox.setSingleStep(10)
 
-        self._connection_button = QPushButton('Connect')
-        self._connection_button.clicked.connect(self.controller.toggle_connect_disconnect)
+        self._rate_spinbox = QDoubleSpinBox()
+        self._rate_spinbox.setDecimals(1)
+        self._rate_spinbox.setRange(0.0, MAX_RATE)
+        self._rate_spinbox.setSingleStep(5)
 
-        self._rate_spin_field = QDoubleSpinBox()
-        self._rate_spin_field.setDecimals(1)
-        self._rate_spin_field.setRange(0.0, MAX_RATE)
-        self._rate_spin_field.setSingleStep(5)
+        self._z_plus_button = QPushButton("Up")
+        self._z_minus_button = QPushButton("Down")
+        self._a_plus_button = QPushButton("Right")
+        self._a_minus_button = QPushButton("Left")
 
-        self._distance_spin_field = QDoubleSpinBox()
-        self._distance_spin_field.setDecimals(1)
-        self._distance_spin_field.setRange(0.0, MAX_DIST)
-        self._distance_spin_field.setSingleStep(10)
+        self._jog_cancel_button = QPushButton("Cancel")
+        self._req_status_button = QPushButton("Status")
 
-        self._z_plus_button  = QPushButton('Up')
-        self._z_minus_button = QPushButton('Down')
-        self._a_plus_button  = QPushButton('Right')
-        self._a_minus_button = QPushButton('Left')
-
-        self._jog_cancel_button = QPushButton('Cancel')
-        self._jog_cancel_button.clicked.connect(self.controller.req_jog_cancel)
-
-        self._req_status_button = QPushButton('Status')
-        self._req_status_button.clicked.connect(self.controller.req_status)
-
-        self._z_plus_button.clicked.connect(lambda:
-                                            self.controller.req_jog_line('Z',
-                                                                          self._distance_spin_field.value(),
-                                                                          self._rate_spin_field.value()))
-        self._z_minus_button.clicked.connect(lambda:
-                                             self.controller.req_jog_line('Z',
-                                                                           -self._distance_spin_field.value(),
-                                                                           self._rate_spin_field.value()))
-        self._a_plus_button.clicked.connect(lambda:
-                                            self.controller.req_jog_line('A',
-                                                                          self._distance_spin_field.value(),
-                                                                          self._rate_spin_field.value()))
-        self._a_minus_button.clicked.connect(lambda:
-                                             self.controller.req_jog_line('A',
-                                                                           -self._distance_spin_field.value(),
-                                                                           self._rate_spin_field.value()))
-
-        self._z_plus_button.setIcon(self._z_plus_button
-                                    .style()
-                                    .standardIcon(QStyle.StandardPixmap.
-                                                  SP_ArrowUp))
-        self._z_minus_button.setIcon(self._z_minus_button
-                                     .style()
-                                     .standardIcon(QStyle.StandardPixmap.
-                                                   SP_ArrowDown))
-        self._a_plus_button.setIcon(self._a_plus_button
-                                    .style()
-                                    .standardIcon(QStyle.StandardPixmap.
-                                                  SP_ArrowRight))
-        self._a_minus_button.setIcon(self._a_minus_button
-                                     .style()
-                                     .standardIcon(QStyle.StandardPixmap.
-                                                   SP_ArrowLeft))
-
-        # Layout starts here.
         layout = QVBoxLayout()
 
-        tool_bar = QHBoxLayout()
-
-        tool_bar.addWidget(self._connection_status)
-        tool_bar.addWidget(self._connection_button)
-        layout.addLayout(tool_bar)
+        top_bar_layout = QHBoxLayout()
+        top_bar_layout.addWidget(self._connection_status_label)
+        top_bar_layout.addWidget(self._connection_button)
+        layout.addLayout(top_bar_layout)
 
         center_layout = QHBoxLayout()
 
-        command_space_layout = QVBoxLayout()
-        command_space_layout.addWidget(self._log_box);
-        command_space_layout.addWidget(self._command_queue_box);
-        center_layout.addLayout(command_space_layout)
+        log_panel_layout = QVBoxLayout()
+        log_panel_layout.addWidget(self._log_view)
+        center_layout.addLayout(log_panel_layout)
 
-        button_panel = QVBoxLayout()
+        controls_panel_layout = QVBoxLayout()
 
-        trajectory_setting = QFormLayout()
-        trajectory_setting.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        trajectory_setting.addRow('Distance:', self._distance_spin_field)
-        trajectory_setting.addRow('Rate:', self._rate_spin_field)
-        button_panel.addLayout(trajectory_setting)
+        trajectory_settings_layout = QFormLayout()
+        trajectory_settings_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        trajectory_settings_layout.addRow("Distance:", self._distance_spinbox)
+        trajectory_settings_layout.addRow("Rate:", self._rate_spinbox)
+        controls_panel_layout.addLayout(trajectory_settings_layout)
 
-        arrow_grid = QGridLayout()
-        arrow_grid.addWidget(self._z_plus_button, 0, 1)
-        arrow_grid.addWidget(self._z_minus_button, 2, 1)
-        arrow_grid.addWidget(self._a_minus_button, 1, 0)
-        arrow_grid.addWidget(self._a_plus_button, 1, 2)
-        button_panel.addLayout(arrow_grid)
+        jog_pad_grid = QGridLayout()
+        jog_pad_grid.addWidget(self._z_plus_button, 0, 1)
+        jog_pad_grid.addWidget(self._z_minus_button, 2, 1)
+        jog_pad_grid.addWidget(self._a_minus_button, 1, 0)
+        jog_pad_grid.addWidget(self._a_plus_button, 1, 2)
+        controls_panel_layout.addLayout(jog_pad_grid)
 
-        center_layout.addLayout(button_panel)
-
-        bottom_bar = QHBoxLayout()
-        bottom_bar.addWidget(self._req_status_button)
-        bottom_bar.addWidget(self._jog_cancel_button)
-
+        center_layout.addLayout(controls_panel_layout)
         layout.addLayout(center_layout)
 
-        layout.addLayout(bottom_bar)
-        # Layout ends here.
+        bottom_bar_layout = QHBoxLayout()
+        bottom_bar_layout.addWidget(self._req_status_button)
+        bottom_bar_layout.addWidget(self._jog_cancel_button)
+        layout.addLayout(bottom_bar_layout)
 
         container = QWidget()
         container.setLayout(layout)
         self.setCentralWidget(container)
 
-    def _on_controller_status(self, status: dict):
-        self._log_box.appendPlainText(status['state']);
-        
-    def conn_state_changed(self, states):
-        match states:
-            case CState.DISCONNECTED:
-                self._connection_button.setText('Connect')
-                self._connection_button.setEnabled(True)
-                self._connection_status.setText('Disconnected.')
-            case CState.CONNECTING:
-                self._connection_button.setText('Connect')
-                self._connection_button.setEnabled(False)
-                self._connection_status.setText('Connecting...')
-            case CState.FAILED:
-                self._connection_button.setText('Connect')
-                self._connection_button.setEnabled(True)
-                self._connection_status.setText('Connection Failed, check'
-                                                'physical connection.')
-            case CState.CONNECTED:
-                self._connection_button.setText('Disconnect')
-                self._connection_button.setEnabled(True)
-                self._connection_status.setText('Connected!')
-            case CState.STOPPING:
-                self._connection_button.setText('Disconnect')
-                self._connection_button.setEnabled(False)
-                self._connection_status.setText('Disconnecting...')
-            case _:
-                self._connection_button.setText('Unknown State')
-                self._connection_button.setEnabled(False)
-                self._connection_status.setText('Unknown State')
+        self._z_plus_button.setIcon(self._z_plus_button.style().standardIcon(QStyle.StandardPixmap.SP_ArrowUp))
+        self._z_minus_button.setIcon(self._z_minus_button.style().standardIcon(QStyle.StandardPixmap.SP_ArrowDown))
+        self._a_plus_button.setIcon(self._a_plus_button.style().standardIcon(QStyle.StandardPixmap.SP_ArrowRight))
+        self._a_minus_button.setIcon(self._a_minus_button.style().standardIcon(QStyle.StandardPixmap.SP_ArrowLeft))
+
+        self._connect_widgets_to_controller()
+        self._connect_controller_to_widgets()
+
+    def _connect_widgets_to_controller(self):
+        self._connection_button.clicked.connect(self.controller.toggle_connect_disconnect)
+        self._jog_cancel_button.clicked.connect(self.controller.req_jog_cancel)
+        self._req_status_button.clicked.connect(self.controller.req_status)
+
+        self._z_plus_button.clicked.connect(
+            lambda: self.controller.req_jog_line("Z", 
+                                                 self._distance_spinbox.value(), 
+                                                 self._rate_spinbox.value())
+        )
+        self._z_minus_button.clicked.connect(
+            lambda: self.controller.req_jog_line("Z", 
+                                                 -self._distance_spinbox.value(), 
+                                                 self._rate_spinbox.value())
+        )
+        self._a_plus_button.clicked.connect(
+            lambda: self.controller.req_jog_line("A", 
+                                                 self._distance_spinbox.value(), 
+                                                 self._rate_spinbox.value())
+        )
+        self._a_minus_button.clicked.connect(
+            lambda: self.controller.req_jog_line("A", 
+                                                 -self._distance_spinbox.value(), 
+                                                 self._rate_spinbox.value())
+        )
+
+    def _connect_controller_to_widgets(self):
+        self.controller.conn_state_changed.connect(self._on_conn_state_changed)
+        self.controller.log_updated.connect(self._log_view.setPlainText)
+
+    def _on_conn_state_changed(self, state):
+        display = self._CONN_STATE_DISPLAY.get(state, self._UNKNOWN_CONN_STATE_DISPLAY)
+        self._connection_button.setText(display.button_text)
+        self._connection_button.setEnabled(display.button_enabled)
+        self._connection_status_label.setText(display.status_text)
 
     def closeEvent(self, event):
         self.controller.shutdown(self.close)
         event.ignore()
-        
-if __name__ == '__main__':
+
+
+if __name__ == "__main__":
+    import argparse
+    import logging
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("-v", "--verbose", action="count", default=0)
+    args = parser.parse_args()
+
+    levels = [logging.WARNING, logging.INFO, logging.DEBUG]
+    level = levels[min(args.verbose, len(levels) - 1)]
+    logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
     from controller.main_controller import UIController
 
     app = QApplication(sys.argv)
