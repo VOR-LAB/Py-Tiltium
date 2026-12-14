@@ -56,7 +56,7 @@ class MainWindow(QMainWindow):
 
         self._queue_state_readout = QLineEdit()
         self._queue_state_readout.setReadOnly(True)
-        self._queue_state_readout.setText("QS.IDLE")
+        self._queue_state_readout.setText("QS.DISCONNECTED")
 
         self._log_view = QPlainTextEdit()
         self._log_view.setReadOnly(True)
@@ -183,9 +183,33 @@ class MainWindow(QMainWindow):
             self._a_minus_button.style().standardIcon(QStyle.StandardPixmap.SP_ArrowLeft)
         )
 
+        self._set_tooltips()
         self._connect_widgets_to_controller()
         self._connect_controller_to_widgets()
         self._refresh_preset_list()
+
+    def _set_tooltips(self):
+        self._connection_button.setToolTip("Connect to or disconnect from the controller")
+        self._req_status_button.setToolTip("Ask the controller for its current status")
+        self._clear_queue_button.setToolTip("Throw away the queued steps")
+        self._start_queue_button.setToolTip("Run the queued steps in order")
+        self._jog_cancel_button.setToolTip("Stop the current jog and drop the rest of the queue")
+
+        self._distance_spinbox.setToolTip("Angle in degrees for each Up/Down/Left/Right step")
+        self._rate_spinbox.setToolTip("Jog speed in degrees per second")
+        self._duration_spinbox.setToolTip("How long the Pause step waits, in seconds")
+
+        self._z_plus_button.setToolTip("Add an Up jog to the queue")
+        self._z_minus_button.setToolTip("Add a Down jog to the queue")
+        self._a_plus_button.setToolTip("Add a Right jog to the queue")
+        self._a_minus_button.setToolTip("Add a Left jog to the queue")
+        self._pause_button.setToolTip("Add a pause to the queue")
+
+        self._preset_name_edit.setToolTip("Name to save the current queue under")
+        self._save_preset_button.setToolTip("Save the current queue as a named preset")
+        self._load_preset_button.setToolTip("Replace the queue with the selected preset")
+        self._delete_preset_button.setToolTip("Delete the selected preset")
+        self._preset_combo.setToolTip("Pick a saved preset to load or delete")
 
     def _connect_widgets_to_controller(self):
         self._connection_button.clicked.connect(self.controller.toggle_connect_disconnect)

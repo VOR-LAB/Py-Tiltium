@@ -38,10 +38,10 @@ class QueueController(UIController):
     commands which get handled by the python code instead."""
 
     _TRANSITIONS: ClassVar[dict[QS, set[QS]]] = {
-        QS.IDLE: {QS.IDLE, QS.RUNNING, QS.UNKNOWN_ERROR},
-        QS.RUNNING: {QS.CANCELLED, QS.FINISHED, QS.UNKNOWN_ERROR},
-        QS.FINISHED: {QS.IDLE, QS.UNKNOWN_ERROR},
-        QS.CANCELLED: {QS.IDLE, QS.UNKNOWN_ERROR},
+        QS.IDLE: {QS.IDLE, QS.RUNNING, QS.DISCONNECTED, QS.UNKNOWN_ERROR},
+        QS.RUNNING: {QS.IDLE, QS.CANCELLED, QS.UNKNOWN_ERROR},
+        QS.CANCELLED: {QS.IDLE, QS.DISCONNECTED, QS.UNKNOWN_ERROR},
+        QS.DISCONNECTED: {QS.IDLE, QS.UNKNOWN_ERROR},
         QS.UNKNOWN_ERROR: set(),
     }
 
@@ -56,7 +56,7 @@ class QueueController(UIController):
     def __init__(self, parent=None, deg_per_dist: float = DEG_PER_DIST):
         super().__init__(parent, deg_per_dist=deg_per_dist)
 
-        self._state = QS.FINISHED
+        self._state = QS.DISCONNECTED
         self._current_command: QueueCommand | None = None
         self._queue: list[QueueCommand] = []
         self._queue_timer = QTimer(self)
@@ -162,8 +162,8 @@ class QueueController(UIController):
         return sorted(p.stem for p in PRESETS_DIR.glob("*.json"))
 
     def clear(self):
-        """Discard the queue without running it, resetting to idle if needed."""
-        if self._transition(QS.IDLE):
+        """Discard the queue without running it."""
+        if self._state in {QS.IDLE, QS.DISCONNECTED}:
             self._queue.clear()
             self._queue_timer.stop()
             self._emit_current_queue()
@@ -203,8 +203,8 @@ class QueueController(UIController):
             match self._state:
                 case QS.RUNNING:
                     logger.warning("`QueueController`: Queue is already running.")
-                case QS.FINISHED:
-                    logger.warning("`QueueController`: Finished queue must be acknowledged.")
+                case QS.DISCONNECTED:
+                    logger.warning("`QueueController`: Cannot start, not connected.")
                 case QS.CANCELLED:
                     logger.warning("`QueueController`: Cancelled queue must be acknowledged.")
                 case QS.UNKNOWN_ERROR:
@@ -214,7 +214,7 @@ class QueueController(UIController):
         """Called when the current step has finished execution."""
         if self._state is QS.RUNNING:
             if not self._queue:
-                if self._transition(QS.FINISHED):
+                if self._transition(QS.IDLE):
                     self._current_command = None
                     self.current_command_changed.emit(None)
 
@@ -271,6 +271,10 @@ class QueueController(UIController):
         if self._state is QS.RUNNING and state is not CState.CONNECTED:
             logger.warning("`QueueController`: Connection lost, cancelling.")
             self.req_jog_cancel()
+        elif self._state is QS.IDLE and state is not CState.CONNECTED:
+            self._transition(QS.DISCONNECTED)
+        elif self._state is QS.DISCONNECTED and state is CState.CONNECTED:
+            self._transition(QS.IDLE)
 
     def req_jog_cancel(self):
         if self._transition(QS.CANCELLED):
@@ -280,10 +284,12 @@ class QueueController(UIController):
             if self._current_command is not None:
                 self._current_command = None
                 self.current_command_changed.emit(None)
+            self._emit_current_queue()
+            self._transition(QS.IDLE if self._conn_state is CState.CONNECTED else QS.DISCONNECTED)
         else:
             match self._state:
-                case QS.FINISHED:
-                    logger.warning("`QueueController`: Already finished, reset instead.")
+                case QS.DISCONNECTED:
+                    logger.warning("`QueueController`: Not connected, nothing to cancel.")
                 case QS.CANCELLED:
                     logger.warning("`QueueController`: Already cancelled, reset instead.")
                 case QS.IDLE:

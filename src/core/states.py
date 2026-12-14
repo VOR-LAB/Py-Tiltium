@@ -4,7 +4,7 @@ from enum import Enum, auto
 class QueueState(Enum):
     RUNNING = auto()
     CANCELLED = auto()
-    FINISHED = auto()
+    DISCONNECTED = auto()
     IDLE = auto()
     UNKNOWN_ERROR = auto()
 

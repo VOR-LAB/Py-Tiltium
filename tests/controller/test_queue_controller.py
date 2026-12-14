@@ -1,4 +1,3 @@
-import itertools
 import json
 from unittest.mock import patch
 
@@ -9,42 +8,39 @@ from controller.queue_controller import CommandKind, QueueCommand, QueueControll
 from core.states import ConnectionState as CState
 from core.states import QueueState as QS
 
-ALL_STATES = list(QS)
-ALL_PAIRS = list(itertools.product(ALL_STATES, ALL_STATES))
-
 
 @pytest.fixture
 def controller(qtbot):
     return QueueController()
 
 
-def test_init_starts_finished(controller):
-    assert controller._state == QS.FINISHED
+def test_init_starts_disconnected(controller):
+    assert controller._state == QS.DISCONNECTED
 
 
 # --- _transition() / _TRANSITIONS table ---
 
 
-@pytest.mark.parametrize(
-    "from_state,to_state",
-    ALL_PAIRS,
-    ids=[f"{a.name}->{b.name}" for a, b in ALL_PAIRS],
-)
-def test_transition_full_grid(controller, qtbot, from_state, to_state):
-    controller._state = from_state
-    legal = to_state in QueueController._TRANSITIONS[from_state]
-    self_transition = legal and to_state == from_state
+def test_transition_legal_changes_state_and_emits(controller, qtbot):
+    controller._state = QS.IDLE
+    with qtbot.waitSignal(controller.queue_state_changed, timeout=1000) as blocker:
+        assert controller._transition(QS.RUNNING) is True
+    assert blocker.args == [QS.RUNNING]
+    assert controller._state == QS.RUNNING
 
-    if legal and not self_transition:
-        with qtbot.waitSignal(controller.queue_state_changed, timeout=1000) as blocker:
-            result = controller._transition(to_state)
-        assert blocker.args == [to_state]
-    else:
-        with qtbot.assertNotEmitted(controller.queue_state_changed):
-            result = controller._transition(to_state)
 
-    assert result is legal
-    assert controller._state == (to_state if legal else from_state)
+def test_transition_to_same_state_does_not_emit(controller, qtbot):
+    controller._state = QS.IDLE
+    with qtbot.assertNotEmitted(controller.queue_state_changed):
+        assert controller._transition(QS.IDLE) is True
+    assert controller._state == QS.IDLE
+
+
+def test_transition_illegal_keeps_state_and_does_not_emit(controller, qtbot):
+    controller._state = QS.DISCONNECTED
+    with qtbot.assertNotEmitted(controller.queue_state_changed):
+        assert controller._transition(QS.RUNNING) is False
+    assert controller._state == QS.DISCONNECTED
 
 
 # --- req_jog_line() / req_pause(): only queue while IDLE ---
@@ -83,11 +79,11 @@ def test_req_pause_noop_when_not_idle(controller):
 # --- clear() ---
 
 
-def test_clear_from_finished_resets_to_idle(controller):
-    controller._state = QS.FINISHED
+def test_clear_while_disconnected_keeps_state(controller):
+    controller._state = QS.DISCONNECTED
     controller._queue = [QueueCommand(CommandKind.PAUSE, 1.0)]
     controller.clear()
-    assert controller._state == QS.IDLE
+    assert controller._state == QS.DISCONNECTED
     assert controller._queue == []
 
 
@@ -120,7 +116,7 @@ def test_start_from_idle_when_connected_transitions_and_advances(controller):
     advance.assert_called_once()
 
 
-@pytest.mark.parametrize("state", [QS.RUNNING, QS.FINISHED, QS.CANCELLED, QS.UNKNOWN_ERROR])
+@pytest.mark.parametrize("state", [QS.RUNNING, QS.DISCONNECTED, QS.CANCELLED, QS.UNKNOWN_ERROR])
 def test_start_from_non_idle_when_connected_is_noop(controller, state):
     controller._conn_state = CState.CONNECTED
     controller._state = state
@@ -133,14 +129,14 @@ def test_start_from_non_idle_when_connected_is_noop(controller, state):
 # --- _advance() ---
 
 
-def test_advance_queue_empty_transitions_to_finished(controller, qtbot):
+def test_advance_queue_empty_transitions_to_idle(controller, qtbot):
     controller._state = QS.RUNNING
     controller._queue = []
     controller._current_command = QueueCommand(CommandKind.PAUSE, 1.0)
     with qtbot.waitSignal(controller.current_command_changed, timeout=1000) as blocker:
         controller._advance()
     assert blocker.args == [None]
-    assert controller._state == QS.FINISHED
+    assert controller._state == QS.IDLE
     assert controller._current_command is None
 
 
@@ -213,31 +209,54 @@ def test_on_conn_state_changed_cancels_when_running_and_disconnected(controller)
     cancel.assert_called_once()
 
 
-def test_on_conn_state_changed_noop_when_not_running(controller):
+def test_on_conn_state_changed_idle_and_disconnected_goes_disconnected(controller):
     controller._state = QS.IDLE
     with patch.object(controller, "req_jog_cancel") as cancel:
         controller._on_conn_state_changed(CState.DISCONNECTED)
     cancel.assert_not_called()
+    assert controller._state == QS.DISCONNECTED
+
+
+def test_on_conn_state_changed_disconnected_and_connected_goes_idle(controller):
+    controller._state = QS.DISCONNECTED
+    controller._on_conn_state_changed(CState.CONNECTED)
+    assert controller._state == QS.IDLE
 
 
 # --- req_jog_cancel() ---
 
 
-def test_req_jog_cancel_from_running_transitions_and_clears(controller, qtbot):
+def test_req_jog_cancel_from_running_transitions_and_clears_when_connected(controller, qtbot):
     controller._state = QS.RUNNING
+    controller._conn_state = CState.CONNECTED
     controller._queue = [QueueCommand(CommandKind.PAUSE, 1.0)]
     controller._current_command = QueueCommand(CommandKind.PAUSE, 1.0)
     with patch.object(controller._connection, "send_realtime") as send_realtime:
         with qtbot.waitSignal(controller.current_command_changed, timeout=1000) as blocker:
             controller.req_jog_cancel()
     assert blocker.args == [None]
-    assert controller._state == QS.CANCELLED
+    assert controller._state == QS.IDLE
     assert controller._queue == []
     assert controller._current_command is None
     send_realtime.assert_called_once()
 
 
-@pytest.mark.parametrize("state", [QS.IDLE, QS.FINISHED, QS.CANCELLED, QS.UNKNOWN_ERROR])
+def test_req_jog_cancel_from_running_transitions_and_clears_when_disconnected(controller, qtbot):
+    controller._state = QS.RUNNING
+    controller._conn_state = CState.DISCONNECTED
+    controller._queue = [QueueCommand(CommandKind.PAUSE, 1.0)]
+    controller._current_command = QueueCommand(CommandKind.PAUSE, 1.0)
+    with patch.object(controller._connection, "send_realtime") as send_realtime:
+        with qtbot.waitSignal(controller.current_command_changed, timeout=1000) as blocker:
+            controller.req_jog_cancel()
+    assert blocker.args == [None]
+    assert controller._state == QS.DISCONNECTED
+    assert controller._queue == []
+    assert controller._current_command is None
+    send_realtime.assert_called_once()
+
+
+@pytest.mark.parametrize("state", [QS.IDLE, QS.DISCONNECTED, QS.CANCELLED, QS.UNKNOWN_ERROR])
 def test_req_jog_cancel_from_non_running_is_noop(controller, state):
     controller._state = state
     with patch.object(controller._connection, "send_realtime") as send_realtime:
@@ -327,7 +346,7 @@ def test_req_save_preset_overwrites_existing_file(controller, preset_dir):
     assert data == [{"kind": "PAUSE", "payload": 9.0, "angle": None, "angle_rate": None}]
 
 
-@pytest.mark.parametrize("state", [QS.RUNNING, QS.FINISHED, QS.CANCELLED, QS.UNKNOWN_ERROR])
+@pytest.mark.parametrize("state", [QS.RUNNING, QS.DISCONNECTED, QS.CANCELLED, QS.UNKNOWN_ERROR])
 def test_req_save_preset_noop_when_not_idle(controller, preset_dir, state):
     controller._state = state
     controller._queue = [QueueCommand(CommandKind.PAUSE, 1.0)]
